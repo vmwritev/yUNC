@@ -1,4 +1,4 @@
-local yUNC = { version = "1.3", results = {}, t0 = os.clock(), execName = nil }
+local yUNC = { version = "1.0", results = {}, t0 = os.clock(), execName = nil }
 local PASS  = "\240\159\159\162"
 local PART  = "\240\159\159\161"
 local MISS  = "\240\159\148\180"
