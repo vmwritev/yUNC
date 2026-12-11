@@ -1,6 +1,6 @@
 # yUNC
 
-a roblox executor capability test, made by me and my homeboy claude, shortened as yarrak unc
+a roblox executor capability test. short for yarrak unc.
 
 ## run it
 
@@ -15,127 +15,139 @@ loadstring(game:HttpGet("https://raw.githubusercontent.com/vmwritev/yUNC/main/yU
 ## what gets tested
 
 **closures**
-- `iscclosure` / `islclosure` — checks print is C, your lambda is Lua
-- `newcclosure` — wraps a Lua func and verifies args + returns forward through
-- `newlclosure` — same but the other way
+- `iscclosure` / `islclosure` — print is C, your lambda is Lua
+- `newcclosure` — wraps a Lua fn, multi-return forwards, distinct refs per call, errors propagate
+- `newlclosure` — same the other way
 - `checkcaller` — must be true from the executor thread
-- `clonefunction` — clone is a different ref but same behavior
-- `hookfunction` — hook, call, verify swap, unhook, verify restore
-- `hookmetamethod` — hook `__index` on a Part, read `.Name`, make sure the hook fired
+- `clonefunction` — different ref, same behavior
+- `hookfunction` — vararg + multi-return hook, restore, Lua-over-C (`tostring` swap)
+- `hookmetamethod` — `__index` and `__namecall` both fire, chain order verified
 - `restorefunction` — presence check
 
 **metatables**
 - `getrawmetatable` on `game`
 - `setrawmetatable` on a fresh table
-- `setreadonly` / `isreadonly` — toggle both ways, confirm writes block/allow
-- `getnamecallmethod` — captured mid `game:GetService("Players")`
+- `setreadonly` / `isreadonly` — lock, unlock, relock cycle all enforce
+- `getnamecallmethod` — 3 sequential captures each verified
 - `setnamecallmethod` — presence check
 
 **gc / instances**
-- `getgc` — must find a sentinel table the test just made
-- `getinstances` — must find a StringValue the test just parented
-- `getnilinstances` — must find a parentless Part
-- `cloneref` — returns something non-nil
-- `compareinstances` — same instance compares equal
+- `getgc` — finds a sentinel table + a live Lua function
+- `getinstances` — finds a freshly-parented StringValue
+- `getnilinstances` — finds a parentless Part
+- `cloneref` — returns a non-nil ref
+- `compareinstances` — same compares equal, different compares unequal
 
 **scripts & envs**
-- `getgenv` — write a key, read it back
-- `getrenv` — table with `game` in it
-- `getsenv` — walks a module env if any exist
-- `getloadedmodules` / `getrunningscripts` / `getscripts` — returns a table
-- `getscriptbytecode` / `getscripthash` — pulls non-empty bytecode/hash
-- `getscriptclosure` — pulls a function out of a ModuleScript
-- `getcallingscript` — presence check
-- `loadstring` — compiles and runs `return 1337`
-- `cache.invalidate` — service ref actually changes
-- `cache.iscached` — returns a bool
-- `cache.replace` — doesn't throw
+- `getgenv` — write + read
+- `getrenv` — env table with `game`
+- `getsenv` — walks a module env
+- `getloadedmodules` / `getrunningscripts` / `getscripts`
+- `getscriptbytecode` / `getscripthash` — non-empty output
+- `getscriptclosure` — pulls a function from a ModuleScript
+- `getcallingscript` — presence
+- `loadstring` — runs valid, returns nil+err on syntax error, forwards varargs
+- `cache.invalidate` / `iscached` / `replace`
 
 **identity**
-- `getthreadidentity` / `setthreadidentity` — change it, confirm change
-- `identifyexecutor` — grabs the name for the footer
+- `getthreadidentity` / `setthreadidentity` — change confirmed
+- `identifyexecutor` — name captured for the footer
 
 **filesystem**
-- `writefile` / `readfile` — round-trip a random string
-- `appendfile` — "aa" + "bb" reads back as "aabb"
+- `writefile` / `readfile` — text + binary (NUL-byte safe) round-trip
+- `writefile` overwrite — second write replaces, not appends
+- `writefile` path traversal — rejected (or partial)
+- `appendfile` — `"aa" + "bb"` = `"aabb"`
 - `isfile` — true before delete, false after
-- `makefolder` / `isfolder` / `delfolder` — round-trip
-- `delfile` — file actually gone after
-- `listfiles` — returns ≥ 2 after writing 2 files
-- `loadfile` — compiles and runs a script from disk
-- `dofile` — presence check
-- `getcustomasset` — returns an `rbxasset://` string
+- `makefolder` / `isfolder` / `delfolder`
+- `delfile` — file actually gone
+- `listfiles` — counts entries
+- `loadfile` — compiles and runs disk content
+- `dofile` — presence
+- `getcustomasset` — returns `rbxasset://` uri after writing payload
 
 **crypto**
-- `crypt.base64encode` / `decode` — verified against `b2xsaWU=`
+- `crypt.base64encode` / `decode` — RFC vector
 - `crypt.generatebytes` — two calls never equal
-- `crypt.generatekey` — non-empty string
-- `crypt.encrypt` / `crypt.decrypt` — AES-CBC round-trip
-- `crypt.hash` — `sha256("abc")` matches the published vector
+- `crypt.generatekey`
+- `crypt.encrypt` / `decrypt` — AES-CBC round-trip, plus a 6500-byte payload
+- `crypt.hash` — md5, sha1, sha256, sha384, sha512 all vector-matched against `"abc"`
 
 **debug**
-- `debug.getupvalue` / `setupvalue` — read + write an upvalue
-- `debug.getupvalues` — returns table
-- `debug.getconstant` / `getconstants` / `setconstant` — rewrite a const, verify return value changed
-- `debug.getproto` / `getprotos` — pulls inner functions
-- `debug.getstack` — returns table
-- `debug.setstack` — presence check
+- `debug.getupvalue` / `setupvalue` — 3-upvalue write, bad index throws
+- `debug.getupvalues`
+- `debug.getconstant` / `getconstants` / `setconstant` — bad index throws
+- `debug.getproto` / `getprotos`
+- `debug.getstack` / `setstack`
 - `debug.getinfo` — returns info table with source
-- `debug.getregistry` — returns table
+- `debug.getregistry` / `getreg`
+- `debug.traceback` — contains injected marker
 
 **drawing**
-- `Drawing.new` — makes a Square, size reads back
-- `Drawing.Fonts` — table exists
-- `isrenderobj` — true on a Drawing object
-- `getrenderproperty` / `setrenderproperty` — read + write Visible
+- `Drawing.new` — Square with size readback
+- `Drawing.Fonts`
+- `isrenderobj`
+- `getrenderproperty` / `setrenderproperty`
+- `cleardrawcache`
 
 **hidden properties**
-- `gethiddenproperty` — reads `DataCost` on a Part
-- `sethiddenproperty` — writes without throwing
-- `isscriptable` — returns bool
-- `setscriptable` — doesn't throw
+- `gethiddenproperty` — reads `DataCost`
+- `sethiddenproperty` — write then read matches
+- `isscriptable` / `setscriptable`
 
 **signals & callbacks**
-- `getconnections` — returns ≥ 1 connection on a BindableEvent
-- `firesignal` — handler actually fires
-- `getcallbackvalue` — pulls the callback back as a function
+- `getconnections` — `Disconnect` on returned connection severs handler
+- `firesignal` — args pass through, fan-out hits every handler
+- `firesignal + Disconnect` integration
+- `getcallbackvalue`
 - `fireclickdetector` — connected handler fires
-- `fireproximityprompt` — connected handler fires (parented, enabled, HoldDuration 0)
-- `setproximitypromptduration` — presence check
+- `fireproximityprompt` — parented, enabled, HoldDuration 0, handler fires
+- `setproximitypromptduration` — presence
 
 **input**
-- `mouse1click` / `mouse1press` / `mouse1release` / `mouse2click` — presence
-- `mousemoverel` / `mousemoveabs` / `mousescroll` — presence
-- `keypress` / `keyrelease` — presence
+- `mouse1click` / `mouse1press` / `mouse1release` / `mouse2click`
+- `mousemoverel` / `mousemoveabs` / `mousescroll`
+- `keypress` / `keyrelease`
 
 **network**
-- `request` — POSTs a random body to httpbin and checks the server echoes it back
+- `request` — POST echoes body + custom header, status 200, GET works
 - `WebSocket.connect` — presence
-- `queue_on_teleport` — call doesn't throw
-- `setfflag` — accepts a value without throwing
+- `queue_on_teleport`
+- `setfflag`
+- `HttpService:GenerateGUID` — unique + 36 chars
 
 **ui & misc**
-- `gethui` — same ref across calls, ScreenGui parent sticks
-- `setclipboard` — doesn't throw
+- `gethui` — stable ref, ScreenGui parent sticks
+- `setclipboard`
 - `messagebox` — presence
-- `lz4compress` / `lz4decompress` — round-trip on a repeated string
+- `lz4compress` / `lz4decompress` — round-trip
 - `saveinstance` — presence
 - `decompile` — presence
+- `isnetworkowner` — returns bool
 
 **console**
-- `rconsoleprint` / `rconsolecreate` / `rconsoleclear` / `rconsolename` — all call without throwing
+- `rconsoleprint` / `rconsolecreate` / `rconsoleclear` / `rconsolename`
 
 **task**
-- `setfpscap` — doesn't throw
-- `getactors` — returns table
-- `task.spawn` / `task.defer` — the scheduled function actually runs
-- `pcall` — catches a thrown error
+- `setfpscap`
+- `getactors`
+- `task.spawn` / `task.defer` — scheduled fn runs
+- `task.wait` — real elapsed time matches request
+- `task.delay` — fires after interval
+- `coroutine` — resume + yield + status
+- `pcall` — catches thrown errors
+
+**luau stdlib**
+- `buffer.create` / `writeu8` / `readu8`
+- `string.pack` / `string.unpack` — big-endian u32 round-trip
+- `Random.new` — same seed is reproducible
 
 ## verdict
 
-- 90% or more → amazing
-- 65% or more → good
-- below → garbage
+- 95% or more — amazing
+- 80% or more — good
+- 60% or more — decent
+- below — garbage
 
 ## license
 
