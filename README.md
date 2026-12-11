@@ -1,6 +1,6 @@
 # yUNC
 
-a roblox executor test. one file, 106 checks. it actually runs each function and sees if the side effect lands - a stub that just returns `true` gets caught.
+a roblox executor capability test, made by me and my homeboy claude, shortened as yarrak unc
 
 ## run it
 
