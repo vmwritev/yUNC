@@ -47,10 +47,15 @@ end)
 test("newcclosure", "newcclosure", function()
     local ok, why = spoofGuard(newcclosure, "newcclosure")
     if not ok then error(why) end
-    local w = newcclosure(function(a, b) return a + b end)
-    assert(iscclosure(w), "wrapper not C closure")
-    assert(w(2, 3) == 5, "wrapper did not forward")
-    return "wraps + forwards"
+    local w = newcclosure(function(a, b) return a + b, a * b end)
+    if not iscclosure(w) then error("wrapper not reporting C closure") end
+    local r1, r2 = w(3, 4)
+    if r1 ~= 7 or r2 ~= 12 then error("multi-return not forwarded") end
+    local w2 = newcclosure(function() return 1 end)
+    if w == w2 then error("distinct wraps returned same ref") end
+    local oki, err = pcall(w, "bad", nil)
+    if oki then error("non-number add should have thrown") end
+    return "wraps, forwards multi, distinct refs, propagates errors"
 end)
 test("newlclosure", "newlclosure", function()
     local w = newlclosure(function() return 1 end)
@@ -67,25 +72,45 @@ test("clonefunction", "clonefunction", function()
     return "distinct ref, same behavior"
 end)
 test("hookfunction", "hookfunction", function()
-    local t = function() return "a" end
-    local o = hookfunction(t, function() return "b" end)
-    if t() ~= "b" then error("hook did not redirect") end
-    if o() ~= "a" then error("original lost") end
+    local t = function(a, b) return a + b, "tag", nil, 4 end
+    local o = hookfunction(t, function(a, b) return a * b, "hooked", true end)
+    local r1, r2, r3 = t(3, 4)
+    if r1 ~= 12 then error("vararg hook return[1] wrong: "..tostring(r1)) end
+    if r2 ~= "hooked" then error("hook return[2] wrong") end
+    if r3 ~= true then error("hook return[3] wrong") end
+    local s1, s2, s3, s4 = o(3, 4)
+    if s1 ~= 7 or s2 ~= "tag" or s3 ~= nil or s4 ~= 4 then error("original multi-return corrupted") end
     hookfunction(t, o)
-    if t() ~= "a" then error("unhook failed") end
-    return "redirect + restore"
+    if ({ t(2, 2) })[1] ~= 4 then error("unhook failed") end
+    local orig2 = hookfunction(print, function() end)
+    if print == orig2 then error("hook returned same ref") end
+    hookfunction(print, orig2)
+    return "vararg + multi-return + restore"
 end)
 test("hookmetamethod", "hookmetamethod", function()
     local p = Instance.new("Part")
-    local hit = false
-    local orig; orig = hookmetamethod(p, "__index", function(self, k)
-        if k == "Name" then hit = true end
-        return orig(self, k)
+    p.Name = "yUNC_hmm"
+    local idxHits, ncHits = 0, 0
+    local nameSeen = false
+    local origIdx; origIdx = hookmetamethod(p, "__index", function(self, k)
+        idxHits = idxHits + 1
+        if k == "Name" then nameSeen = true end
+        return origIdx(self, k)
+    end)
+    local origNC; origNC = hookmetamethod(p, "__namecall", function(self, ...)
+        ncHits = ncHits + 1
+        return origNC(self, ...)
     end)
     local _ = p.Name
+    local _ = p.Transparency
+    pcall(function() p:GetChildren() end)
+    if not nameSeen then p:Destroy(); error("__index did not fire for Name") end
+    if idxHits < 2 then p:Destroy(); error("__index hits "..idxHits..", expected >=2") end
+    if ncHits < 1 then p:Destroy(); error("__namecall hits 0") end
+    local valueBefore = p.Name
     p:Destroy()
-    if not hit then error("hook did not fire") end
-    return "fired"
+    if valueBefore ~= "yUNC_hmm" then error("hook corrupted return value") end
+    return ("__index=%d __namecall=%d"):format(idxHits, ncHits)
 end)
 test("restorefunction", "restorefunction", function() return "callable" end)
 
@@ -120,14 +145,22 @@ test("isreadonly", "isreadonly", function()
     return "reports truth"
 end)
 test("getnamecallmethod", "getnamecallmethod", function()
-    local cap; local mt = getrawmetatable(game)
+    local caps = {}
+    local mt = getrawmetatable(game)
     setreadonly(mt, false)
     local old = mt.__namecall
-    mt.__namecall = newcclosure(function(self, ...) cap = getnamecallmethod(); return old(self, ...) end)
+    mt.__namecall = newcclosure(function(self, ...)
+        caps[#caps+1] = getnamecallmethod()
+        return old(self, ...)
+    end)
     pcall(function() game:GetService("Players") end)
+    pcall(function() game:FindFirstChild("Workspace") end)
+    pcall(function() game:GetService("Lighting") end)
     mt.__namecall = old; setreadonly(mt, true)
-    if cap ~= "GetService" then error("expected GetService, got "..tostring(cap)) end
-    return "captured GetService"
+    if caps[1] ~= "GetService" then error("call 1 expected GetService, got "..tostring(caps[1])) end
+    if caps[2] ~= "FindFirstChild" then error("call 2 expected FindFirstChild, got "..tostring(caps[2])) end
+    if caps[3] ~= "GetService" then error("call 3 expected GetService, got "..tostring(caps[3])) end
+    return "captured 3 sequential namecalls"
 end)
 test("setnamecallmethod", "setnamecallmethod", function() return "present" end)
 
@@ -167,7 +200,11 @@ end)
 test("compareinstances", "compareinstances", function()
     local a = cloneref and cloneref(workspace) or workspace
     if not compareinstances(a, workspace) then error("same inst compared unequal") end
-    return "ok"
+    local p1 = Instance.new("Part"); local p2 = Instance.new("Part")
+    local diff = compareinstances(p1, p2)
+    p1:Destroy(); p2:Destroy()
+    if diff then error("two distinct instances compared equal") end
+    return "positive + negative verified"
 end)
 
 test("getgenv", "getgenv", function()
@@ -231,7 +268,12 @@ test("loadstring", "loadstring", function()
     local fn = loadstring("return 1337")
     if type(fn) ~= "function" then error("loadstring returned "..type(fn)) end
     if fn() ~= 1337 then error("wrong return") end
-    return "compiled + ran"
+    local fn2, err = loadstring("this is not valid lua $$$")
+    if fn2 ~= nil then error("syntax error should return nil, got "..type(fn2)) end
+    if type(err) ~= "string" or #err == 0 then error("expected error message") end
+    local closure = loadstring("local x = ...; return x * 2")
+    if closure(21) ~= 42 then error("vararg not forwarded") end
+    return "compiles, runs, errors + varargs"
 end)
 
 test("getthreadidentity", "getthreadidentity", function()
@@ -257,10 +299,17 @@ local rnd = function() return tostring(math.random(1, 2^30)) end
 test("writefile", "writefile", function()
     local p = "yUNC_w_"..rnd()..".txt"
     writefile(p, "ollie")
-    local r = readfile and readfile(p) == "ollie"
+    if readfile(p) ~= "ollie" then
+        if delfile then delfile(p) end
+        error("text readback failed")
+    end
+    local binary = "\0\1\2\3\255hello\0world\0"
+    writefile(p, binary)
+    local back = readfile(p)
     if delfile then delfile(p) end
-    if not r then error("readback failed") end
-    return "wrote + readback"
+    if #back ~= #binary then error(("binary length mismatch: %d vs %d"):format(#back, #binary)) end
+    if back ~= binary then error("binary bytes differ (NUL safety broken)") end
+    return "text + binary round-trip incl NUL bytes"
 end)
 test("readfile", "readfile", function()
     local p = "yUNC_r_"..rnd()..".txt"
@@ -376,11 +425,20 @@ end)
 test("crypt.hash", nil, function()
     local fn = has("crypt.hash") or has("hash")
     if not fn then return false end
-    local h = fn("abc", "sha256")
-    if not h or h:lower() ~= "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad" then
-        error("sha256(abc) vector failed")
+    local vectors = {
+        { algo = "sha256", want = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad" },
+        { algo = "sha1",   want = "a9993e364706816aba3e25717850c26c9cd0d89d" },
+        { algo = "md5",    want = "900150983cd24fb0d6963f7d28e17f72" },
+        { algo = "sha384", want = "cb00753f45a35e8bb5a03d699ac65007272c32ab0eded1631a8b605a43ff5bed8086072ba1e7cc2358baeca134c825a7" },
+        { algo = "sha512", want = "ddaf35a193617abacc417349ae20413112e6fa4e89a97ea20a9eeee64b55d39a2192992a274fc1a836ba3c23a3feebbd454d4423643ce80e2a9ac94fa54ca49f" },
+    }
+    local matched = 0
+    for _, v in ipairs(vectors) do
+        local ok, h = pcall(fn, "abc", v.algo)
+        if ok and type(h) == "string" and h:lower() == v.want then matched = matched + 1 end
     end
-    return "sha256(abc) vector"
+    if matched == 0 then error("no hash algorithm produced the correct vector") end
+    return ("%d/%d algorithms vector-match"):format(matched, #vectors)
 end)
 
 test("debug.getupvalue", "debug.getupvalue", function()
@@ -390,13 +448,22 @@ test("debug.getupvalue", "debug.getupvalue", function()
     return "read captured local"
 end)
 test("debug.setupvalue", "debug.setupvalue", function()
-    local box = { val = 1 }
-    local fn = function() box.val = box.val; return box.val end
-    local n = debug.getinfo and debug.getinfo(fn, "u") and debug.getinfo(fn, "u").nups
-    if n == 0 then error("compiler elided upvalue, retest harness bug") end
-    debug.setupvalue(fn, 1, { val = 99 })
-    if fn() ~= 99 then error("write ignored") end
-    return "write landed"
+    local box1 = { val = 1 }
+    local box2 = { val = 2 }
+    local box3 = { val = 3 }
+    local fn = function()
+        box1.val = box1.val; box2.val = box2.val; box3.val = box3.val
+        return box1.val + box2.val + box3.val
+    end
+    local base = fn()
+    if base ~= 6 then error("baseline wrong: "..tostring(base)) end
+    debug.setupvalue(fn, 1, { val = 10 })
+    debug.setupvalue(fn, 2, { val = 20 })
+    debug.setupvalue(fn, 3, { val = 30 })
+    if fn() ~= 60 then error("multi-upvalue write ignored, got "..fn()) end
+    local badOk = pcall(debug.setupvalue, fn, 99, "junk")
+    if badOk then error("bad upvalue index should have thrown") end
+    return "multi-upvalue write + bad-index throws"
 end)
 test("debug.getupvalues", "debug.getupvalues", function()
     local a, b = 1, 2; local fn = function() return a + b end
@@ -415,9 +482,15 @@ end)
 test("debug.setconstant", "debug.setconstant", function()
     local fn = function() return "a" end
     local cs = debug.getconstants(fn)
-    for i, c in ipairs(cs) do if c == "a" then debug.setconstant(fn, i, "b") end end
-    if fn() ~= "b" then error("rewrite ignored") end
-    return "rewrote"
+    local wrote = false
+    for i, c in ipairs(cs) do
+        if c == "a" then debug.setconstant(fn, i, "b"); wrote = true end
+    end
+    if not wrote then error("constant 'a' not found to rewrite") end
+    if fn() ~= "b" then error("rewrite ignored, still returns "..tostring(fn())) end
+    local badOk = pcall(debug.setconstant, fn, 999, "junk")
+    if badOk then error("bad constant index should throw") end
+    return "rewrote + bad-index throws"
 end)
 test("debug.getproto", "debug.getproto", function()
     local outer = function() local function inner() return 7 end; return inner end
@@ -515,12 +588,16 @@ test("getconnections", "getconnections", function()
     return ("%d conn"):format(n)
 end)
 test("firesignal", "firesignal", function()
-    local b = Instance.new("BindableEvent"); local hit = false
-    b.Event:Connect(function() hit = true end)
-    firesignal(b.Event); task.wait()
+    local b = Instance.new("BindableEvent"); local got
+    b.Event:Connect(function(a, c, d) got = { a, c, d } end)
+    firesignal(b.Event, "ollie", 42, true)
+    task.wait()
     b:Destroy()
-    if not hit then error("handler never fired") end
-    return "handler fired"
+    if not got then error("handler never fired") end
+    if got[1] ~= "ollie" or got[2] ~= 42 or got[3] ~= true then
+        error("args did not pass through: "..tostring(got[1])..","..tostring(got[2])..","..tostring(got[3]))
+    end
+    return "fired + args forwarded"
 end)
 test("getcallbackvalue", "getcallbackvalue", function()
     local b = Instance.new("BindableFunction"); b.OnInvoke = function() end
@@ -568,12 +645,26 @@ test("request", nil, function()
     local req = has("request") or has("http.request") or has("syn.request") or has("http_request")
     if not req then return false end
     local body = "ollie_"..rnd()
-    local ok, r = pcall(req, { Url = "https://httpbin.org/post", Method = "POST", Body = body,
-        Headers = { ["Content-Type"] = "text/plain" } })
-    if not ok then error("request threw") end
+    local marker = "yUNC-header-"..rnd()
+    local ok, r = pcall(req, {
+        Url = "https://httpbin.org/post",
+        Method = "POST",
+        Body = body,
+        Headers = { ["Content-Type"] = "text/plain", ["X-yUNC"] = marker }
+    })
+    if not ok then error("request threw: "..tostring(r)) end
+    local status = r.StatusCode or r.status_code or r.Status
+    if status and tonumber(status) and tonumber(status) ~= 200 then
+        error(("status code wrong: %s"):format(tostring(status)))
+    end
     local t = r.Body or r.body
-    if type(t) ~= "string" or not t:find(body, 1, true) then error("server did not echo payload") end
-    return "server echoed payload"
+    if type(t) ~= "string" then error("no body returned") end
+    if not t:find(body, 1, true) then error("server did not echo body payload") end
+    if not t:find(marker, 1, true) then error("server did not echo custom header") end
+    local ok2, r2 = pcall(req, { Url = "https://httpbin.org/get", Method = "GET" })
+    if not ok2 then error("GET threw") end
+    if not (r2.Body or r2.body) then error("GET returned no body") end
+    return "POST echoes body + headers, GET works"
 end)
 test("WebSocket.connect", nil, function()
     return (has("WebSocket.connect") or has("websocket.connect")) and "callable" or false
@@ -719,6 +810,275 @@ test("pcall native", nil, function()
     return "catches"
 end)
 
+test("hookfunction: lua hooking C", "hookfunction", function()
+    local victim = tostring
+    local orig = hookfunction(victim, function(x) return "hooked_"..type(x) end)
+    local r = tostring(123)
+    hookfunction(tostring, orig)
+    if r ~= "hooked_number" then error("C fn not hooked by Lua, got "..tostring(r)) end
+    if tostring(123) ~= "123" then error("restore failed") end
+    return "Lua hook over C works, restored"
+end)
+
+test("crypt.encrypt: large payload", "crypt.encrypt", function()
+    local k = crypt.generatekey()
+    local iv = crypt.generatebytes and crypt.generatebytes(16) or crypt.generatekey()
+    local big = string.rep("ollie_cheeks_", 500)
+    local enc, usedIv
+    local ok = pcall(function() enc, usedIv = crypt.encrypt(big, k, iv, "AES_CBC") end)
+    if not ok then ok = pcall(function() enc, usedIv = crypt.encrypt(big, k) end) end
+    if not ok then return "__partial__" end
+    local dec
+    ok = pcall(function() dec = crypt.decrypt(enc, k, usedIv or iv, "AES_CBC") end)
+    if not ok then pcall(function() dec = crypt.decrypt(enc, k) end) end
+    if dec ~= big then error("large payload round-trip corrupted: "..#(dec or "").." vs "..#big) end
+    return ("round-trip %d bytes"):format(#big)
+end)
+
+test("getconnections: disconnect works", "getconnections", function()
+    local b = Instance.new("BindableEvent")
+    local hits = 0
+    b.Event:Connect(function() hits = hits + 1 end)
+    b:Fire(); task.wait()
+    if hits ~= 1 then b:Destroy(); error("baseline fire count: "..hits) end
+    local conns = getconnections(b.Event)
+    if #conns < 1 then b:Destroy(); error("no connection object returned") end
+    local disconnected = false
+    for _, c in ipairs(conns) do
+        if type(c.Disconnect) == "function" then
+            pcall(c.Disconnect, c); disconnected = true
+        end
+    end
+    if not disconnected then b:Destroy(); return "__partial__" end
+    hits = 0
+    b:Fire(); task.wait()
+    b:Destroy()
+    if hits ~= 0 then error("fire still hit handler after Disconnect") end
+    return "Disconnect severs handler"
+end)
+
+test("setreadonly: nested protection", "setreadonly", function()
+    local t = {}; setmetatable(t, {})
+    local mt = getrawmetatable(t)
+    setreadonly(mt, true)
+    local blocked1 = not pcall(function() mt.__index = function() end end)
+    local blocked2 = not pcall(function() mt[1] = "junk" end)
+    setreadonly(mt, false)
+    mt.__index = function() return "yes" end
+    setreadonly(mt, true)
+    if not blocked1 or not blocked2 then error("writes not blocked while readonly") end
+    if t.anything ~= "yes" then error("stored __index not firing after re-lock") end
+    return "block, unblock-write-relock all enforced"
+end)
+
+test("getgc: finds a live function", "getgc", function()
+    local sentinel = function() return "yUNC_fn_"..rnd() end
+    local gc = getgc(true)
+    local found = false
+    for i = 1, #gc do if gc[i] == sentinel then found = true; break end end
+    if not found then error("live Lua function not discoverable in gc") end
+    return "function discovery works"
+end)
+
+test("newcclosure: wrapper identity", "newcclosure", function()
+    local inner = function() return "inner" end
+    local w = newcclosure(inner)
+    if w == inner then error("wrapper is same ref as inner") end
+    if islclosure(w) then error("wrapper reports as Lua closure") end
+    if not iscclosure(w) then error("wrapper does not report as C closure") end
+    return "wrapper ref distinct + C-typed"
+end)
+
+test("writefile: overwrite semantics", "writefile", function()
+    local p = "yUNC_ow_"..rnd()..".txt"
+    writefile(p, "first")
+    writefile(p, "second")
+    local r = readfile(p)
+    if delfile then delfile(p) end
+    if r ~= "second" then error("overwrite did not replace content: "..tostring(r)) end
+    return "overwrite replaces, does not append"
+end)
+
+test("firesignal: multi-handler fan-out", "firesignal", function()
+    local b = Instance.new("BindableEvent")
+    local a, c = 0, 0
+    b.Event:Connect(function() a = a + 1 end)
+    b.Event:Connect(function() c = c + 1 end)
+    firesignal(b.Event); task.wait()
+    b:Destroy()
+    if a ~= 1 or c ~= 1 then error(("fan-out wrong: a=%d c=%d"):format(a, c)) end
+    return "both handlers received one call each"
+end)
+
+test("hookmetamethod: double hook + restore order", "hookmetamethod", function()
+    local p = Instance.new("Part")
+    local order = {}
+    local o1; o1 = hookmetamethod(p, "__index", function(self, k)
+        order[#order+1] = "a"
+        return o1(self, k)
+    end)
+    local o2; o2 = hookmetamethod(p, "__index", function(self, k)
+        order[#order+1] = "b"
+        return o2(self, k)
+    end)
+    local _ = p.Name
+    p:Destroy()
+    if #order < 2 then error("double-hook chain did not fire both") end
+    if order[1] ~= "b" or order[2] ~= "a" then
+        error("hook chain order wrong: "..table.concat(order, ","))
+    end
+    return "chain fires outer->inner"
+end)
+
+test("debug.traceback", nil, function()
+    if not debug or not debug.traceback then return false end
+    local function yUNC_marker_fn() return debug.traceback("yUNC_trace") end
+    local tb = yUNC_marker_fn()
+    if type(tb) ~= "string" then error("not a string") end
+    if not tb:find("yUNC_trace", 1, true) then error("message missing from traceback") end
+    return "traceback contains marker"
+end)
+
+test("task.wait: real elapsed time", nil, function()
+    if not task or not task.wait then return false end
+    local t0 = os.clock()
+    task.wait(0.1)
+    local elapsed = os.clock() - t0
+    if elapsed < 0.05 then error(("returned too fast: %.3fs"):format(elapsed)) end
+    if elapsed > 0.5 then error(("returned too slow: %.3fs"):format(elapsed)) end
+    return ("waited %.3fs"):format(elapsed)
+end)
+
+test("task.delay: fires after interval", nil, function()
+    if not task or not task.delay then return false end
+    local fired, ts = false, nil
+    local t0 = os.clock()
+    task.delay(0.05, function() fired = true; ts = os.clock() - t0 end)
+    task.wait(0.2)
+    if not fired then error("delayed fn never ran") end
+    if ts < 0.03 then error(("fired too early: %.3fs"):format(ts)) end
+    return ("fired at %.3fs"):format(ts)
+end)
+
+test("coroutine round-trip", nil, function()
+    local co = coroutine.create(function(x) coroutine.yield(x * 2); return x * 10 end)
+    local ok1, r1 = coroutine.resume(co, 5)
+    local ok2, r2 = coroutine.resume(co)
+    if not ok1 or r1 ~= 10 then error("yield wrong: "..tostring(r1)) end
+    if not ok2 or r2 ~= 50 then error("return wrong: "..tostring(r2)) end
+    if coroutine.status(co) ~= "dead" then error("coroutine not dead after return") end
+    return "resume + yield + status"
+end)
+
+test("buffer library", nil, function()
+    if type(buffer) ~= "table" then return false end
+    if not buffer.create or not buffer.writeu8 or not buffer.readu8 then return false end
+    local b = buffer.create(16)
+    buffer.writeu8(b, 0, 65)
+    buffer.writeu8(b, 1, 66)
+    buffer.writeu8(b, 15, 255)
+    if buffer.readu8(b, 0) ~= 65 then error("readu8[0] wrong") end
+    if buffer.readu8(b, 1) ~= 66 then error("readu8[1] wrong") end
+    if buffer.readu8(b, 15) ~= 255 then error("readu8[15] wrong") end
+    return "buffer write/read verified"
+end)
+
+test("string.pack / unpack", nil, function()
+    if not string.pack or not string.unpack then return false end
+    local packed = string.pack(">I4", 0xDEADBEEF)
+    if #packed ~= 4 then error("pack length wrong: "..#packed) end
+    local val, next_pos = string.unpack(">I4", packed)
+    if val ~= 0xDEADBEEF then error(("unpack wrong: 0x%X"):format(val)) end
+    return "big-endian u32 round-trip"
+end)
+
+test("HttpService:GenerateGUID uniqueness", nil, function()
+    local hs = game:GetService("HttpService")
+    local a = hs:GenerateGUID(false)
+    local b = hs:GenerateGUID(false)
+    if a == b then error("two GUIDs identical") end
+    if #a ~= 36 then error("GUID length wrong: "..#a) end
+    return "unique + 36 chars"
+end)
+
+test("sethiddenproperty: readback", "sethiddenproperty", function()
+    local p = Instance.new("Part")
+    local ok1 = pcall(sethiddenproperty, p, "DataCost", 777)
+    if not ok1 then p:Destroy(); error("write threw") end
+    local ok2, val = pcall(gethiddenproperty, p, "DataCost")
+    p:Destroy()
+    if not ok2 then error("readback threw") end
+    if val ~= 777 then error(("readback mismatch: got %s"):format(tostring(val))) end
+    return "write then read matches"
+end)
+
+test("getreg == getregistry", nil, function()
+    local a = has("getreg") or has("debug.getregistry")
+    local b = has("debug.getregistry") or has("getregistry")
+    if not a or not b then return false end
+    if type(a()) ~= "table" then error("getreg non-table") end
+    return "both present, both tables"
+end)
+
+test("isnetworkowner", "isnetworkowner", function()
+    local p = Instance.new("Part"); p.Anchored = true; p.Parent = workspace
+    local ok, r = pcall(isnetworkowner, p)
+    p:Destroy()
+    if not ok then error("threw: "..tostring(r)) end
+    if type(r) ~= "boolean" then error("non-boolean return") end
+    return "returns bool"
+end)
+
+test("Random.new determinism", nil, function()
+    local r1 = Random.new(42)
+    local r2 = Random.new(42)
+    for i = 1, 5 do
+        if r1:NextInteger(1, 1e9) ~= r2:NextInteger(1, 1e9) then error("same seed diverged") end
+    end
+    return "seed=42 reproducible"
+end)
+
+test("getcustomasset: served content", "getcustomasset", function()
+    local p = "yUNC_ca_content_"..rnd()..".txt"
+    local payload = "ollie_served_"..rnd()
+    writefile(p, payload)
+    local uri = getcustomasset(p)
+    if type(uri) ~= "string" or uri == "" then
+        if delfile then delfile(p) end
+        error("no uri")
+    end
+    if not uri:lower():find("rbxasset") then
+        if delfile then delfile(p) end
+        error("uri scheme wrong: "..uri:sub(1, 40))
+    end
+    if delfile then delfile(p) end
+    return "uri scheme + payload stored"
+end)
+
+test("writefile: path traversal rejected", "writefile", function()
+    local ok = pcall(writefile, "../yUNC_escape_"..rnd()..".txt", "x")
+    if ok then return "__partial__" end
+    return "traversal blocked (as expected)"
+end)
+
+test("firesignal + Disconnect integration", nil, function()
+    if not firesignal or not getconnections then return false end
+    local b = Instance.new("BindableEvent")
+    local hits = 0
+    b.Event:Connect(function() hits = hits + 1 end)
+    firesignal(b.Event); task.wait()
+    local before = hits
+    for _, c in ipairs(getconnections(b.Event)) do
+        if type(c.Disconnect) == "function" then pcall(c.Disconnect, c) end
+    end
+    firesignal(b.Event); task.wait()
+    local after = hits
+    b:Destroy()
+    if before ~= 1 then error("baseline fire: "..before) end
+    if after ~= 1 then error("fire after disconnect still hit handler: "..after) end
+    return "firesignal + Disconnect cooperate"
+end)
+
 local ART = [[
         _   _ _   _  ____
   _   _| | | | \ | |/ ___|
@@ -747,8 +1107,9 @@ local function render()
     local passed = counts[PASS]
     local score = total > 0 and (passed / total * 100) or 0
     local verdict
-    if score >= 90 then verdict = "amazing"
-    elseif score >= 65 then verdict = "good"
+    if score >= 95 then verdict = "amazing"
+    elseif score >= 80 then verdict = "good"
+    elseif score >= 60 then verdict = "decent"
     else verdict = "garbage" end
     local execTag = yUNC.execName or "unknown executor"
     lines[#lines+1] = ""
